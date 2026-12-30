@@ -11,18 +11,22 @@ use std::{io::IsTerminal, process::ExitCode};
 #[serde(rename_all = "kebab-case")]
 enum Provider {
     Codex,
+    #[value(alias = "agy")]
+    Antigravity,
 }
 
 impl Provider {
     fn title(self) -> &'static str {
         match self {
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
         }
     }
 
     fn fetch(self) -> Result<Quota, &'static str> {
         match self {
             Self::Codex => providers::codex::fetch(),
+            Self::Antigravity => providers::antigravity::fetch(),
         }
     }
 }
@@ -45,14 +49,31 @@ enum Mode {
         /// Pause at or below this percentage remaining
         #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(0..=100))]
         reserve: u8,
+        /// Filter windows by group name (case insensitive)
+        #[arg(long)]
+        group: Option<String>,
     },
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
-        Some(Mode::Agent { provider, reserve }) => {
-            let result = provider.fetch();
+        Some(Mode::Agent {
+            provider,
+            reserve,
+            group,
+        }) => {
+            let result = provider.fetch().and_then(|mut quota| {
+                if let Some(group) = group {
+                    quota
+                        .windows
+                        .retain(|window| window.group.eq_ignore_ascii_case(&group));
+                    if quota.windows.is_empty() && !quota.blocked {
+                        return Err("no quota windows matched this group");
+                    }
+                }
+                Ok(quota)
+            });
             let empty = Quota::default();
             let quota = result.as_ref().unwrap_or(&empty);
             let decision = quota.decision(f64::from(reserve));

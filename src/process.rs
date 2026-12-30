@@ -25,9 +25,12 @@ pub fn probe<T: Send + 'static>(
                 "could not start CLI"
             }
         })?;
-    let mut input = child.stdin.take().expect("piped stdin");
+    let mut input = child.stdin.take().filter(|_| !request.is_empty());
     let output = child.stdout.take().expect("piped stdout");
-    let result = if input.write_all(request).is_ok() {
+    let result = if input
+        .as_mut()
+        .is_none_or(|input| input.write_all(request).is_ok())
+    {
         let (sender, receiver) = mpsc::channel();
         thread::spawn(move || {
             let _ = sender.send(read(BufReader::new(output)));
