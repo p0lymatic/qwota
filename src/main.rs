@@ -13,6 +13,8 @@ enum Provider {
     Codex,
     #[value(alias = "agy")]
     Antigravity,
+    #[value(alias = "claude-code")]
+    Claude,
 }
 
 impl Provider {
@@ -20,6 +22,7 @@ impl Provider {
         match self {
             Self::Codex => "Codex",
             Self::Antigravity => "Antigravity",
+            Self::Claude => "Claude Code",
         }
     }
 
@@ -27,6 +30,7 @@ impl Provider {
         match self {
             Self::Codex => providers::codex::fetch(),
             Self::Antigravity => providers::antigravity::fetch(),
+            Self::Claude => providers::claude::fetch(),
         }
     }
 }
@@ -42,6 +46,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Mode {
+    /// Read Claude Code status-line JSON from stdin and save its quota
+    ClaudeStatusline,
     /// Emit one compact JSON object and a decision exit code
     Agent {
         #[arg(value_enum)]
@@ -58,6 +64,13 @@ enum Mode {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     match cli.command {
+        Some(Mode::ClaudeStatusline) => match providers::claude::capture() {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(error) => {
+                eprintln!("qwota: {error}");
+                ExitCode::FAILURE
+            }
+        },
         Some(Mode::Agent {
             provider,
             reserve,
