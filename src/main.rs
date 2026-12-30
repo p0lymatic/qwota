@@ -1,0 +1,110 @@
+mod process;
+mod providers;
+mod quota;
+mod render;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use quota::{Decision, Quota};
+use std::{io::IsTerminal, process::ExitCode};
+
+#[derive(Clone, Copy, ValueEnum, serde::Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Provider {
+    Codex,
+}
+
+impl Provider {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Codex => "Codex",
+        }
+    }
+
+    fn fetch(self) -> Result<Quota, &'static str> {
+        match self {
+            Self::Codex => providers::codex::fetch(),
+        }
+    }
+}
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[arg(value_enum)]
+    provider: Option<Provider>,
+    #[command(subcommand)]
+    command: Option<Mode>,
+}
+
+#[derive(Subcommand)]
+enum Mode {
+    /// Emit one compact JSON object and a decision exit code
+    Agent {
+        #[arg(value_enum)]
+        provider: Provider,
+        /// Pause at or below this percentage remaining
+        #[arg(long, default_value_t = 10, value_parser = clap::value_parser!(u8).range(0..=100))]
+        reserve: u8,
+    },
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match cli.command {
+        Some(Mode::Agent { provider, reserve }) => {
+            let result = provider.fetch();
+            let empty = Quota::default();
+            let quota = result.as_ref().unwrap_or(&empty);
+            let decision = quota.decision(f64::from(reserve));
+            println!(
+                "{}",
+                serde_json::json!({
+                    "provider": provider,
+                    "decision": decision,
+                    "reserve_percent": reserve,
+                    "observed_at": quota.observed_at,
+                    "windows": quota.windows,
+                    "error": result.err(),
+                })
+            );
+            ExitCode::from(match decision {
+                Decision::Continue => 0,
+                Decision::Pause => 10,
+                Decision::Stop => 11,
+                Decision::Unknown => 12,
+            })
+        }
+        None => {
+            let providers = cli.provider.as_slice();
+            let providers = if providers.is_empty() {
+                Provider::value_variants()
+            } else {
+                providers
+            };
+            let tty = std::io::stdout().is_terminal();
+            let color = tty
+                && std::env::var_os("NO_COLOR").is_none()
+                && std::env::var("TERM").as_deref() != Ok("dumb");
+
+            if tty {
+                println!("\n  ◈  qwota  ·  subscription headroom\n");
+            }
+            std::thread::scope(|scope| {
+                let jobs: Vec<_> = providers
+                    .iter()
+                    .copied()
+                    .map(|provider| (provider, scope.spawn(move || provider.fetch())))
+                    .collect();
+                for (provider, job) in jobs {
+                    render::show(
+                        provider.title(),
+                        job.join().expect("quota reader"),
+                        tty,
+                        color,
+                    );
+                }
+            });
+            ExitCode::SUCCESS
+        }
+    }
+}
